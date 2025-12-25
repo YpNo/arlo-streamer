@@ -21,7 +21,7 @@ class Base(Device):
         logging.info("Base added: %s", self.name)
 
     # Distributes events to correct handler
-    async def on_event(self, attr, value):
+    async def _on_event(self, attr, value):
         """
         Handles events specific to the Base Station.
         """
@@ -46,8 +46,8 @@ class Base(Device):
         Handles incoming MQTT commands
         """
         handlers = {
-            'mode': self.set_mode,
-            'siren': self.set_siren
+            'mode': self._set_mode,
+            'siren': self._set_siren
         }
 
         try:
@@ -58,7 +58,7 @@ class Base(Device):
         except (json.JSONDecodeError, AttributeError):
             logging.warning("%s: Invalid data for MQTT control", self.name)
 
-    def set_mode(self, mode):
+    def _set_mode(self, mode):
         """
         Sets mode of Base Station
         """
@@ -70,7 +70,7 @@ class Base(Device):
         except (AttributeError, ValueError):
             logging.warning("%s: Invalid mode, ignored", self.name)
 
-    def set_siren(self, state):
+    def _set_siren(self, state):
         """
         Sets siren (on/off/on with specified duration and volume)
         """

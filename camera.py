@@ -77,30 +77,30 @@ class Camera(Device):
 
         # Start stream to get resolution
         await self._start_stream()
-        self.stop_stream()
+        # self.stop_stream()
 
         await self.set_state("idle")
         asyncio.create_task(self._start_proxy_stream())
         await super().run()
 
     # Distributes events to correct handler
-    async def on_event(self, attr, value):
+    async def _on_event(self, attr, value):
         """
         Handles events specific to the Camera.
         """
         match attr:
             case "motionDetected":
-                await self.on_motion(value)
+                await self._on_motion(value)
             case "activityState":
-                await self.on_arlo_state(value)
+                await self._on_arlo_state(value)
             case "presignedLastImageData":
                 if self._listen_pictures:
-                    self.put_picture(value)
+                    self._put_picture(value)
             case _:
                 pass
 
     # Activates stream on motion
-    async def on_motion(self, motion):
+    async def _on_motion(self, motion):
         """
         Handles motion events. Either starts live stream or resets
         live stream timeout.
@@ -117,7 +117,7 @@ class Camera(Device):
             if not motion:
                 self._timeout_task = asyncio.create_task(self._stream_timeout())
 
-    async def on_arlo_state(self, state):
+    async def _on_arlo_state(self, state):
         """
         Handles pyaarlo state change, either requests stream or handles
         running stream.
@@ -151,7 +151,7 @@ class Camera(Device):
         self._state_event.set()
         match new_state:
             case "idle":
-                self.stop_stream()
+                self._stop_stream()
                 asyncio.create_task(self._start_idle_stream())
 
             case "streaming":
@@ -249,7 +249,7 @@ class Camera(Device):
         stream = await self.event_loop.run_in_executor(None, stream_cmd)
 
         if stream:
-            self.stop_stream()
+            self._stop_stream()
 
             self.stream = await asyncio.create_subprocess_exec(
                 *['ffmpeg', '-i', stream, '-c:v', 'copy',
@@ -284,7 +284,7 @@ class Camera(Device):
         if self._arlo.is_streaming:
             await self.set_state("watching")
 
-    def stop_stream(self):
+    def _stop_stream(self):
         """
         Stop live or idle stream (not proxy stream)
         """
@@ -303,7 +303,7 @@ class Camera(Device):
             yield self.name, await self._pictures.get()
             self._pictures.task_done()
 
-    def put_picture(self, pic):
+    def _put_picture(self, pic):
         """
         Put picture into the queue
         """

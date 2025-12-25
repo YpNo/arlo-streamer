@@ -28,16 +28,16 @@ class Device:
         Creates event channel between pyaarlo callbacks and async generator.
         Listens for and passes events to handler.
         """
-        event_get, event_put = self.create_sync_async_channel()
+        event_get, event_put = self._create_sync_async_channel()
         self._arlo.add_attr_callback("*", event_put)
         asyncio.create_task(self._periodic_status_trigger())
 
         async for device, attr, value in event_get:
             if device == self._arlo:
-                asyncio.create_task(self.on_event(attr, value))
+                asyncio.create_task(self._on_event(attr, value))
 
     # Distributes events to correct handler
-    async def on_event(self, attr, value):
+    async def _on_event(self, attr, value):
         """
         Abstract method to handle events from the device.
 
@@ -81,7 +81,7 @@ class Device:
             payload (str): The payload of the MQTT message.
         """
 
-    def create_sync_async_channel(self):
+    def _create_sync_async_channel(self):
         """
         Sync/Async channel
 
