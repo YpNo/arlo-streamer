@@ -1,3 +1,6 @@
+"""
+This module contains a standalone test script for debugging Arlo connectivity.
+"""
 from decouple import config
 import pyaarlo
 import subprocess

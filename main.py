@@ -1,10 +1,13 @@
-from decouple import config
-import pyaarlo
+"""
+This module is the main entry point for the Arlo Streamer application.
+"""
 import asyncio
 import logging
 import signal
+from decouple import config
 from camera import Camera
 from base import Base
+import pyaarlo
 
 # Read config from ENV
 ARLO_USER = config('ARLO_USER')
@@ -39,6 +42,9 @@ shutdown_event = asyncio.Event()
 
 
 async def main():
+    """
+    Main entry point for the application.
+    """
     # login to arlo with 2FA
     arlo_args = {
         'username': ARLO_USER,
@@ -82,7 +88,8 @@ async def main():
         ) for c in arlo.cameras]
 
     # Start both
-    [asyncio.create_task(d.run()) for d in cameras + bases]
+    for d in cameras + bases:
+        asyncio.create_task(d.run())
 
     # Initialize mqtt service
     if MQTT_BROKER:
@@ -103,7 +110,7 @@ async def main():
 
     logging.info('Shutting down...')
     for c in cameras:
-        c.shutdown(signal)
+        c.shutdown()
 
     arlo.stop(logout=True)
 

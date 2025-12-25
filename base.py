@@ -1,3 +1,6 @@
+"""
+This module defines the Base class representing an Arlo Base Station.
+"""
 import logging
 import json
 from device import Device
@@ -15,18 +18,24 @@ class Base(Device):
 
     def __init__(self, arlo_base, status_interval):
         super().__init__(arlo_base, status_interval)
-        logging.info(f"Base added: {self.name}")
+        logging.info("Base added: %s", self.name)
 
     # Distributes events to correct handler
     async def on_event(self, attr, value):
+        """
+        Handles events specific to the Base Station.
+        """
         match attr:
             case 'activeMode':
                 self._state_event.set()
-                logging.info(f"{self.name} mode: {value}")
+                logging.info("%s mode: %s", self.name, value)
             case _:
                 pass
 
     def get_status(self):
+        """
+        Returns the current status of the Base Station.
+        """
         return {
             "mode": self._arlo.mode,
             "siren": self._arlo.siren_state
@@ -46,11 +55,11 @@ class Base(Device):
             for k, v in payload.items():
                 if k in handlers:
                     self.event_loop.run_in_executor(None, handlers[k], v)
-        except Exception:
-            logging.warning(f"{self.name}: Invalid data for MQTT control")
+        except (json.JSONDecodeError, AttributeError):
+            logging.warning("%s: Invalid data for MQTT control", self.name)
 
     def set_mode(self, mode):
-        """"
+        """
         Sets mode of Base Station
         """
         try:
@@ -59,7 +68,7 @@ class Base(Device):
                 raise ValueError
             self._arlo.mode = mode
         except (AttributeError, ValueError):
-            logging.warning(f"{self.name}: Invalid mode, ignored")
+            logging.warning("%s: Invalid mode, ignored", self.name)
 
     def set_siren(self, state):
         """
@@ -74,6 +83,6 @@ class Base(Device):
                 try:
                     self._arlo.siren_on(**state)
                 except AttributeError:
-                    logging.warning(f"{self.name}: Invalid siren arguments")
+                    logging.warning("%s: Invalid siren arguments", self.name)
             case _:
                 pass

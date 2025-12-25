@@ -1,11 +1,15 @@
+"""
+This module handles MQTT communication for the application.
+"""
 import base64 as b64
 import json
-import aiomqtt
-from aiostream import stream
-import logging
-from decouple import config
 import asyncio
 import time
+import logging
+import aiomqtt #Python pyright: reportMissingImports=false # pylint: disable=import-error 
+from aiostream import stream #Python pyright: reportMissingImports=false # pylint: disable=import-error 
+from decouple import config #Python pyright: reportMissingImports=false # pylint: disable=import-error 
+
 
 DEBUG = config('DEBUG', default=False, cast=bool)
 MQTT_BROKER = config('MQTT_BROKER')
@@ -38,7 +42,7 @@ async def mqtt_client(cameras, bases):
                 username=MQTT_USER,
                 password=MQTT_PASS
             ) as client:
-                logging.info(f"MQTT client connected to {MQTT_BROKER}")
+                logging.info("MQTT client connected to %s", MQTT_BROKER)
                 await asyncio.gather(
                     # Generators/Readers
                     mqtt_reader(client, cameras + bases),
@@ -47,7 +51,7 @@ async def mqtt_client(cameras, bases):
                     pic_streamer(client, cameras)
                     )
         except aiomqtt.MqttError as error:
-            logging.info(f'MQTT "{error}". reconnecting.')
+            logging.info('MQTT "%s". reconnecting.', error)
             await asyncio.sleep(MQTT_RECONNECT_INTERVAL)
 
 

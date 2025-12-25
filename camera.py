@@ -1,14 +1,18 @@
-import subprocess
+"""
+This module defines the Camera class for handling Arlo camera streaming and state.
+"""
+import subprocess # nosec B404
 import logging
 import asyncio
 import shlex
 import os
 import re
+import tempfile
 from device import Device
-from decouple import config
+from decouple import config #Python pyright: reportMissingImports=false # pylint: disable=import-error
 from utils import download_file
 
-DEBUG = config('DEBUG', default=False, cast=bool)
+DEBUG = config("DEBUG", default=False, cast=bool)
 
 
 class Camera(Device):
@@ -29,10 +33,10 @@ class Camera(Device):
 
     # Possible states
     STATES = [
-        'idle',
-        'streaming',  # arlo-streamer initiated the stream
-        'watching',  # someone else initiated the stream
-        ]
+        "idle",
+        "streaming",  # arlo-streamer initiated the stream
+        "watching",  # someone else initiated the stream
+    ]
 
     def __init__(self, arlo_camera, ffmpeg_out,
                  motion_timeout, status_interval, last_image_idle,
@@ -54,7 +58,8 @@ class Camera(Device):
         self._default_resolution = default_resolution
         self.resolution = None
         self.idle_video = None
-        logging.info(f"Camera added: {self.name}")
+        self._shutdown_flag = False
+        logging.info("Camera added: %s", self.name)
 
     async def run(self):
         """
@@ -68,24 +73,27 @@ class Camera(Device):
             or not self._arlo.is_on
         ):
             await asyncio.sleep(5)
-        logging.info(f"{self.name} availaible, starting stream")
+        logging.info("%s available, starting stream", self.name)
 
         # Start stream to get resolution
         await self._start_stream()
         self.stop_stream()
 
-        await self.set_state('idle')
+        await self.set_state("idle")
         asyncio.create_task(self._start_proxy_stream())
         await super().run()
 
     # Distributes events to correct handler
     async def on_event(self, attr, value):
+        """
+        Handles events specific to the Camera.
+        """
         match attr:
-            case 'motionDetected':
+            case "motionDetected":
                 await self.on_motion(value)
-            case 'activityState':
+            case "activityState":
                 await self.on_arlo_state(value)
-            case 'presignedLastImageData':
+            case "presignedLastImageData":
                 if self._listen_pictures:
                     self.put_picture(value)
             case _:
@@ -99,87 +107,84 @@ class Camera(Device):
         """
         self.motion = motion
         self._motion_event.set()
-        logging.info(f"{self.name} motion: {motion}")
+        logging.info("%s motion: %s", self.name, motion)
         if motion:
-            await self.set_state('streaming')
+            await self.set_state("streaming")
 
         else:
             if self._timeout_task:
                 self._timeout_task.cancel()
             if not motion:
-                self._timeout_task = asyncio.create_task(
-                    self._stream_timeout()
-                    )
+                self._timeout_task = asyncio.create_task(self._stream_timeout())
 
     async def on_arlo_state(self, state):
         """
         Handles pyaarlo state change, either requests stream or handles
         running stream.
         """
-        if state == 'idle':
+        if state == "idle":
             match self.get_state():
-                case 'streaming':
+                case "streaming":
                     await self._start_stream()
 
-                case 'watching':
-                    await self.set_state('idle')
+                case "watching":
+                    await self.set_state("idle")
 
-        elif state == 'userStreamActive' and self.get_state() != 'streaming':
-            await self.set_state('watching')
+        elif state == "userStreamActive" and self.get_state() != "streaming":
+            await self.set_state("watching")
 
     # Set state in accordance to STATES
     async def set_state(self, new_state):
         if new_state in self.STATES and new_state != self._state:
             self._state = new_state
-            logging.info(f"{self.name} state: {new_state}")
+            logging.info("%s state: %s", self.name, new_state)
             await self._on_state_change(new_state)
 
     def get_state(self):
+        """
+        Returns the current state of the camera.
+        """
         return self._state
 
     # Handle internal state change, stop or start stream
     async def _on_state_change(self, new_state):
         self._state_event.set()
         match new_state:
-            case 'idle':
+            case "idle":
                 self.stop_stream()
                 asyncio.create_task(self._start_idle_stream())
 
-            case 'streaming':
+            case "streaming":
                 await self._start_stream()
 
-            case 'watching':
+            case "watching":
                 await self._start_stream(self._arlo.get_stream_url)
-                self._timeout_task = asyncio.create_task(
-                    self._watch_timeout()
-                    )
+                self._timeout_task = asyncio.create_task(self._watch_timeout())
 
     async def _start_proxy_stream(self):
         """
         Start proxy stream. This is the continous video
         stream being sent from ffmpeg.
         """
-        exit_code = 1
-        while exit_code > 0:
+        while not self._shutdown_flag:
             self.proxy_stream = await asyncio.create_subprocess_exec(
-                *(['ffmpeg', '-i', 'pipe:'] + self.ffmpeg_out),
+                *(["ffmpeg", "-i", "pipe:"] + self.ffmpeg_out),
                 stdin=self.proxy_reader,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE if DEBUG else subprocess.DEVNULL
-                )
+                stderr=subprocess.PIPE if DEBUG else subprocess.DEVNULL,
+            )
 
             if DEBUG:
-                asyncio.create_task(
-                    self._log_stderr(self.proxy_stream, 'proxy_stream')
-                    )
+                asyncio.create_task(self._log_stderr(self.proxy_stream, "proxy_stream"))
 
             exit_code = await self.proxy_stream.wait()
 
-            if exit_code > 0:
+            if exit_code != 0 and not self._shutdown_flag:
                 logging.warning(
-                    f"Proxy stream for {self.name} exited unexpectedly "
-                    f"with code {exit_code}. Restarting..."
-                    )
+                    "Proxy stream for %s exited unexpectedly "
+                    "with code %s. Restarting...",
+                    self.name, exit_code
+                )
                 await asyncio.sleep(3)
 
     async def _start_idle_stream(self):
@@ -190,15 +195,11 @@ class Camera(Device):
 
         # Create video from last image if configured
         if self.last_image_idle:
-            image_path = f"/tmp/{self.name}.jpg"
-            last_image = await download_file(
-                self._arlo.last_image, image_path
-                )
+            image_path = os.path.join(tempfile.gettempdir(), f"{self.name}.jpg")
+            last_image = await download_file(self._arlo.last_image, image_path)
             # Using last camera's thumbnail as idle stream if exists
             if last_image:
-                logging.debug(
-                    f"Last image found for {self.name}, setting as idle"
-                )
+                logging.debug("Last image found for %s, setting as idle", self.name)
                 self.idle_video = await self._create_idle_video(image_path)
 
         # Either not configured for last_image_idle, or it failed to create
@@ -210,7 +211,7 @@ class Camera(Device):
         if not self.idle_video:
             self.idle_video = "idle.mp4"
 
-        logging.debug(f"{self.name}: idle video set to {self.idle_video}")
+        logging.debug("%s: idle video set to %s", self.name, self.idle_video)
 
         exit_code = 1
         while exit_code > 0:
@@ -221,21 +222,20 @@ class Camera(Device):
                   '-bsf', 'dump_extra', '-f', 'mpegts', 'pipe:'],
                 stdin=subprocess.DEVNULL,
                 stdout=self.proxy_writer,
-                stderr=subprocess.PIPE if DEBUG else subprocess.DEVNULL
-                )
+                stderr=subprocess.PIPE if DEBUG else subprocess.DEVNULL,
+            )
 
             if DEBUG:
-                asyncio.create_task(
-                    self._log_stderr(self.stream, 'idle_stream')
-                    )
+                asyncio.create_task(self._log_stderr(self.stream, "idle_stream"))
 
             exit_code = await self.stream.wait()
 
             if exit_code > 0:
                 logging.warning(
-                    f"Idle stream for {self.name} exited unexpectedly "
-                    f"with code {exit_code}. Restarting..."
-                    )
+                    "Idle stream for %s exited unexpectedly "
+                    "with code %s. Restarting...",
+                    self.name, exit_code
+                )
                 await asyncio.sleep(3)
 
     async def _start_stream(self, stream_cmd=None):
@@ -257,28 +257,32 @@ class Camera(Device):
                   '-bsf', 'dump_extra', '-f', 'mpegts', 'pipe:'],
                 stdin=subprocess.DEVNULL,
                 stdout=self.proxy_writer,
-                stderr=subprocess.PIPE if DEBUG else subprocess.DEVNULL
-                )
+                stderr=subprocess.PIPE if DEBUG else subprocess.DEVNULL,
+            )
 
             if DEBUG:
-                asyncio.create_task(
-                    self._log_stderr(self.stream, 'live_stream')
-                    )
+                asyncio.create_task(self._log_stderr(self.stream, "live_stream"))
         else:
-            logging.debug(f"{self.name}: No stream available.")
+            logging.debug("%s: No stream available.", self.name)
 
         await self._set_resolution(stream)
 
     async def _stream_timeout(self):
+        """
+        Resets the state to idle after the motion timeout.
+        """
         await asyncio.sleep(self.timeout)
-        await self.set_state('idle')
+        await self.set_state("idle")
 
     async def _watch_timeout(self):
+        """
+        Periodically checks if the user is still watching the stream.
+        """
         await asyncio.sleep(self.timeout)
-        await self.set_state('idle')
+        await self.set_state("idle")
         await asyncio.sleep(self.watch_refresh_time)
         if self._arlo.is_streaming:
-            await self.set_state('watching')
+            await self.set_state("watching")
 
     def stop_stream(self):
         """
@@ -309,10 +313,10 @@ class Camera(Device):
             logging.info("picture queue full, ignoring")
 
     def get_status(self):
-        return {
-            "battery": self._arlo.battery_level,
-            "state": self.get_state()
-            }
+        """
+        Returns the current status of the Camera.
+        """
+        return {"battery": self._arlo.battery_level, "state": self.get_state()}
 
     async def listen_motion(self):
         """
@@ -328,27 +332,23 @@ class Camera(Device):
         Handles incoming MQTT commands
         """
         match payload.strip().upper().split():
-            case ['START']:
-                await self.set_state('streaming')
-            case ['STOP']:
-                await self.set_state('idle')
-            case ['SNAPSHOT']:
-                await self.event_loop.run_in_executor(
-                    None, self._arlo.request_snapshot
-                    )
-            case ['BRIGHTNESS', value]:
+            case ["START"]:
+                await self.set_state("streaming")
+            case ["STOP"]:
+                await self.set_state("idle")
+            case ["SNAPSHOT"]:
+                await self.event_loop.run_in_executor(None, self._arlo.request_snapshot)
+            case ["BRIGHTNESS", value]:
                 try:
                     value = int(value)
                     if not (-2 <= value <= 2):
                         raise ValueError
                     await self.event_loop.run_in_executor(
-                        None, lambda: setattr(
-                            self._arlo, 'brightness', int(value)
-                            )
+                        None, lambda: setattr(self._arlo, "brightness", int(value))
                     )
-                    logging.info(f"{self.name} brightness set to: {value}")
+                    logging.info("%s brightness set to: %s", self.name, value)
                 except ValueError:
-                    logging.warning(f"Invalid value for brigthness: {value}")
+                    logging.warning("Invalid value for brightness: %s", value)
 
     async def _create_idle_video(self, image_path):
         """
@@ -358,53 +358,54 @@ class Camera(Device):
         output_path = f"{self.name}-idle.mp4"
 
         convert = await asyncio.create_subprocess_exec(
-            *['ffmpeg',
-              '-loop', '1', '-i', image_path,
-              '-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono',
-              '-c:v', 'libx264',
-              '-c:a', 'libmp3lame', '-ar', '44100', '-b:a', '8k',
-              '-t', '5',
-              '-pix_fmt', 'yuv420p', '-r', '24', '-g', '24', '-vf',
-              f"scale={self.resolution[0]}:{self.resolution[1]}",
-              '-f', 'mpegts', '-y', output_path],
+            *[
+                "ffmpeg", "-loop", "1", "-i", image_path,
+                "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono",
+                "-c:v", "libx264", "-c:a", "libmp3lame", "-ar", "44100", "-b:a", "8k",
+                "-t", "5", "-pix_fmt", "yuv420p", "-r", "24", "-g", "24",
+                "-vf", f"scale={self.resolution[0]}:{self.resolution[1]}",
+                "-f", "mpegts", "-y", output_path
+            ],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE
-            )
+            stderr=subprocess.PIPE,
+        )
 
         if DEBUG:
-            asyncio.create_task(
-                self._log_stderr(convert, 'create_idle')
-                )
+            asyncio.create_task(self._log_stderr(convert, "create_idle"))
 
         exit_code = await convert.wait()
         if exit_code > 0:
             logging.warning(
-                f"{self.name}: failed to create idle video from {image_path}"
-                )
+                "%s: failed to create idle video from %s",
+                self.name, image_path
+            )
             output_path = None
 
         return output_path
 
     async def _set_resolution(self, stream):
+        """
+        Determines and sets the resolution of the stream using ffprobe.
+        """
         if self.resolution:
             return
 
         if not stream:
             logging.warning(
-                f"{self.name}: failed to find resolution, setting "
-                f"default: {self._default_resolution}"
-                )
+                "%s: failed to find resolution, setting "
+                "default: %s", self.name, self._default_resolution
+            )
             self.resolution = self._default_resolution
             return
 
         probe = await asyncio.create_subprocess_exec(
             *['ffprobe', '-v', 'error', '-select_streams', 'v:0',
               '-show_entries', 'stream=width,height', '-of', 'csv=p=0', stream
-              ],
+            ],
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL
-            )
+            stderr=subprocess.DEVNULL,
+        )
         stdout, _ = await probe.communicate()
 
         result = False
@@ -420,15 +421,13 @@ class Camera(Device):
 
         if not result:
             logging.warning(
-                f"{self.name}: failed to find resolution, setting "
-                f"default: {self._default_resolution}"
-                )
+                "%s: failed to find resolution, setting "
+                "default: %s", self.name, self._default_resolution
+            )
             self.resolution = self._default_resolution
             return
 
-        logging.debug(
-            f"{self.name}: resolution found: {result}"
-        )
+        logging.debug("%s: resolution found: %s", self.name, result)
         self.resolution = result
 
     async def _log_stderr(self, stream, label):
@@ -439,9 +438,7 @@ class Camera(Device):
             try:
                 line = await stream.stderr.readline()
                 if line:
-                    logging.debug(
-                        f"{self.name} - {label}: {line.decode().strip()}"
-                        )
+                    logging.debug("%s - %s: %s", self.name, label, line.decode().strip())
                 else:
                     break
             except ValueError:
@@ -451,19 +448,25 @@ class Camera(Device):
         """
         Shutdown camera, wait for idle
         """
-        if self.get_state() != 'idle':
-            logging.info(f"{self.name} active, waiting...")
-            while self.get_state() != 'idle':
+        if self.get_state() != "idle":
+            logging.info("%s active, waiting...", self.name)
+            while self.get_state() != "idle":
                 await asyncio.sleep(1)
-        self.shutdown(None)
+        self.shutdown()
 
-    def shutdown(self, signal):
+    def shutdown(self):
         """
         Immediate shutdown
         """
-        logging.info(f"Shutting down {self.name}")
+        self._shutdown_flag = True
+        logging.info("Shutting down %s", self.name)
         for stream in [self.stream, self.proxy_stream]:
             try:
                 stream.terminate()
-            except Exception:
+            except (AttributeError, ProcessLookupError):
                 pass
+        try:
+            os.close(self.proxy_reader)
+            os.close(self.proxy_writer)
+        except OSError:
+            pass

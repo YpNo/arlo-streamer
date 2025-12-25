@@ -1,7 +1,11 @@
+"""
+This module defines the generic Device class for Arlo devices.
+"""
 import asyncio
+import re
 
 
-class Device(object):
+class Device:
     """
     Attributes
     ----------
@@ -13,7 +17,7 @@ class Device(object):
 
     def __init__(self, arlo_device, status_interval):
         self._arlo = arlo_device
-        self.name = self._arlo.name.replace(" ", "_").lower()
+        self.name = re.sub(r"[^a-z0-9_]", "", self._arlo.name.replace(" ", "_").lower())
         self.status_interval = status_interval
         self._state_event = asyncio.Event()
         self.event_loop = asyncio.get_running_loop()
@@ -25,7 +29,7 @@ class Device(object):
         Listens for and passes events to handler.
         """
         event_get, event_put = self.create_sync_async_channel()
-        self._arlo.add_attr_callback('*', event_put)
+        self._arlo.add_attr_callback("*", event_put)
         asyncio.create_task(self._periodic_status_trigger())
 
         async for device, attr, value in event_get:
@@ -34,9 +38,18 @@ class Device(object):
 
     # Distributes events to correct handler
     async def on_event(self, attr, value):
-        pass
+        """
+        Abstract method to handle events from the device.
+
+        Args:
+            attr (str): The attribute that changed.
+            value (any): The new value of the attribute.
+        """
 
     async def _periodic_status_trigger(self):
+        """
+        Periodically triggers the status event to ensure regular updates.
+        """
         while True:
             self._state_event.set()
             await asyncio.sleep(self.status_interval)
@@ -52,10 +65,21 @@ class Device(object):
             self._state_event.clear()
 
     def get_status(self):
-        pass
+        """
+        Abstract method to get the current status of the device.
+
+        Returns:
+            dict: A dictionary containing the device status.
+        """
+        return {}
 
     async def mqtt_control(self, payload):
-        pass
+        """
+        Abstract method to handle MQTT control messages.
+
+        Args:
+            payload (str): The payload of the MQTT message.
+        """
 
     def create_sync_async_channel(self):
         """
@@ -74,4 +98,5 @@ class Device(object):
             while True:
                 yield await queue.get()
                 queue.task_done()
+
         return get(), put
